@@ -1,0 +1,121 @@
+name: GKI 6.12.119 内核构建 (纯AOSP)
+
+env:
+  TZ: Asia/Shanghai
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: 下载源码与工具链
+        run: |
+          set -e
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends binutils python-is-python3 libssl-dev libelf-dev libdw-dev flex bison bc libncurses-dev dwarves aria2
+          mkdir -p kernel_workspace && cd kernel_workspace
+
+          echo "== 下载内核源码 (zout-zvz/android-kernel-common-6.12 @ android16-6.12 = 6.12.119) =="
+          aria2c -s16 -x16 -k1M https://github.com/zout-zvz/android-kernel-common-6.12/archive/refs/heads/android16-6.12.zip -o common.zip
+          unzip -q common.zip
+          mv android-kernel-common-6.12-* common
+          rm -f common.zip
+
+          echo "== 下载 clang19 (r536225) =="
+          mkdir -p clang19
+          aria2c -s16 -x16 -k1M https://github.com/cctv18/oneplus_sm8650_toolchain/releases/download/LLVM-Clang19-r536225/clang-r536225.zip -o clang.zip
+          unzip -q clang.zip -d clang19
+          rm -f clang.zip
+
+          echo "== 下载 Rust 1.82.0 =="
+          mkdir -p rust
+          aria2c -s16 -x16 -k1M https://github.com/cctv18/oneplus_sm8650_toolchain/releases/download/LLVM-Clang19-r536225/rust.zip -o rust.zip
+          unzip -q rust.zip -d rust
+          rm -f rust.zip
+
+          echo "== 下载 build-tools (bindgen 等) =="
+          aria2c -s16 -x16 -k1M https://github.com/cctv18/oneplus_sm8650_toolchain/releases/download/LLVM-Clang19-r536225/build-tools.zip -o bt.zip
+          unzip -q bt.zip
+          rm -f bt.zip
+
+          echo "== 处理源码 =="
+          # 去掉 -dirty 后缀
+          sed -i 's/ -dirty//g' common/scripts/setlocalversion
+          # 覆盖镜像自带的 LOCALVERSION，改为干净的版本号
+          echo 'CONFIG_LOCALVERSION="-android16-gki-6.12.119"' >> common/arch/arm64/configs/gki_defconfig
+          echo 'CONFIG_LOCALVERSION_AUTO=n' >> common/arch/arm64/configs/gki_defconfig
+          echo "源码与工具链就绪"
+
+      - name: 构建内核
+        run: |
+          set -e
+          cd kernel_workspace
+          WORKDIR="$(pwd)"
+          export PATH="$WORKDIR/clang19/bin:$WORKDIR/build-tools/bin:$WORKDIR/rust/bin:$PATH"
+          cd common
+
+          ROOT_REAL_PATH=$(dirname "$(pwd -P)")
+          export KCFLAGS="-fdebug-prefix-map=$ROOT_REAL_PATH=. -fmacro-prefix-map=$ROOT_REAL_PATH=. -ffile-prefix-map=$ROOT_REAL_PATH=. -no-canonical-prefixes -O2 -pipe -Wno-error -fno-stack-protector -D__ANDROID_COMMON_KERNEL__"
+          export RUSTC=rustc BINDGEN=bindgen CC=clang
+          export LIBCLANG_PATH="$WORKDIR/clang19/lib"
+          export HOSTCC=clang LD=ld.lld HOSTLD=ld.lld LLVM=1 LLVM_IAS=1
+          export ARCH=arm64 SUBARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
+          export AR=llvm-ar NM=llvm-nm AS=clang READELF=llvm-readelf
+          export OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump OBJSIZE=llvm-size STRIP=llvm-strip
+          export KBUILD_BUILD_TIMESTAMP="2025-05-25 12:00:00"
+          export KBUILD_BUILD_USER="build-user" KBUILD_BUILD_HOST="build-host"
+
+          echo "Clang: $(clang --version | head -n1)"
+          echo "Rustc: $(rustc -V)"
+          echo "Bindgen: $(bindgen --version)"
+
+          # 清理不必要组件释放磁盘
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL &
+
+          echo "== make gki_defconfig =="
+          make -j$(nproc) LLVM=1 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CC=clang LD=ld.lld O=out gki_defconfig
+
+          echo "== make Image =="
+          make -j$(nproc) LLVM=1 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CC=clang LD=ld.lld O=out Image
+
+          echo "== 构建完成 =="
+          ls -la out/arch/arm64/boot/Image
+
+      - name: 打包 AnyKernel3
+        id: create_zip
+        run: |
+          set -e
+          cd kernel_workspace
+          git clone https://github.com/cctv18/AnyKernel3 --depth=1
+          rm -rf AnyKernel3/.git
+          cp common/out/arch/arm64/boot/Image AnyKernel3/Image
+          if [ ! -f AnyKernel3/Image ]; then
+            echo "未找到内核镜像 Image，构建可能失败"
+            exit 1
+          fi
+          cd AnyKernel3
+          AK3_NAME="AnyKernel3_none_6.12.119_gki.zip"
+          zip -r ../"$AK3_NAME" ./*
+          echo "ak3name=$AK3_NAME" >> "$GITHUB_OUTPUT"
+          echo "AK3 打包完成: $AK3_NAME"
+
+      - name: 上传工件
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ github.workspace }}/kernel_workspace/AnyKernel*.zip
+          archive: false
+
+      - name: 创建发布
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "gki-6.12.119-$(TZ='Asia/Shanghai' date +'%y%m%d%H%M%S')" \
+            --repo "${{ github.repository }}" \
+            --title "GKI 6.12.119 纯AOSP内核" \
+            --notes "基于 zout-zvz/android-kernel-common-6.12 @ android16-6.12 (6.12.119) 纯 AOSP GKI 编译，无内置 KSU，无安全补丁(6.12.70~119 已全部包含)。" \
+            kernel_workspace/AnyKernel3_*.zip
