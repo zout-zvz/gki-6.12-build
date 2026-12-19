@@ -60,7 +60,10 @@ jobs:
           cd common
 
           ROOT_REAL_PATH=$(dirname "$(pwd -P)")
-          export KCFLAGS="-fdebug-prefix-map=$ROOT_REAL_PATH=. -fmacro-prefix-map=$ROOT_REAL_PATH=. -ffile-prefix-map=$ROOT_REAL_PATH=. -no-canonical-prefixes -O2 -pipe -Wno-error -fno-stack-protector -D__ANDROID_COMMON_KERNEL__"
+          # 只保留 -fdebug-prefix-map（gendwarfksyms 计算 KMI CRC 依赖 DWARF 路径重映射，AOSP 官方同款）。
+          # -fmacro-prefix-map/-ffile-prefix-map 是编译期专用，会随 KBUILD_CFLAGS 漏进 rustc 的 clang 链接步，
+          # 触发 "argument unused during compilation" 被 -Werror 判失败，故移除。
+          export KCFLAGS="-fdebug-prefix-map=$ROOT_REAL_PATH=. -no-canonical-prefixes -O2 -pipe -Wno-error -fno-stack-protector -D__ANDROID_COMMON_KERNEL__"
           export RUSTC=rustc BINDGEN=bindgen CC=clang
           export LIBCLANG_PATH="$WORKDIR/clang19/lib"
           export HOSTCC=clang LD=ld.lld HOSTLD=ld.lld LLVM=1 LLVM_IAS=1
@@ -117,5 +120,5 @@ jobs:
           gh release create "gki-6.12.119-$(TZ='Asia/Shanghai' date +'%y%m%d%H%M%S')" \
             --repo "${{ github.repository }}" \
             --title "GKI 6.12.119 纯AOSP内核" \
-            --notes "基于 zout-zvz/android-kernel-common-6.12 @ android16-6.12 (6.12.119) 纯 AOSP GKI 编译，无内置 KSU，无安全补丁(6.12.70~119 已全部包含)。" \
+            --notes "基于 zout-zvz/android-kernel-common-6.12 @ android16-6.12 (6.12.119) 纯 AOSP GKI 编译，无内置 KSU。安全补丁 6.12.70~119 已随上游全部包含。TCP BBR 拥塞算法已内置(CONFIG_TCP_CONG_BBR=y，默认 CUBIC)。" \
             kernel_workspace/AnyKernel3_*.zip
